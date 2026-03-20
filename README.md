@@ -1,5 +1,6 @@
 # Natural Disaster Risk Index (NRI) Analytics
 
+## About
 Natural disaster risk analytics translating FEMA National Risk Index and socioeconomic indicators into decision-ready insights for resource allocation under uncertainty.
 
 ## Business Objective
