@@ -29,8 +29,8 @@ Organizations managing geographically distributed operations must allocate limit
 - Establish a **$5M Predictive Analytics Operations Center** in the Florida Division of Emergency Management
 - Launch a **$50M Workforce and Housing Stability** initiative in highest-risk counties (1% improvement impact stated in the narrative)
 
-## Portfolio Artifacts (recommended to include)
-- `NRI Project (1).pdf`
+## Included Files
+- `NRI Project (1).pdf` (project deck + analysis narrative)
 
 ## Portfolio Notes
 This is a BA/analytics portfolio piece focused on translating complex risk signals into actionable strategy, not just producing a model.
