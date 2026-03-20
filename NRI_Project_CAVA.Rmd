@@ -1,0 +1,276 @@
+---
+title: "NRI_Project"
+author: "Carys Van Atta"
+date: "2025-11-18"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(regclass)
+library(ranger)
+library(tidymodels)
+library(tidyverse)
+library(forcats)
+library(lubridate)
+library(kknn)
+library(klaR)
+library(discrim)
+library(yardstick)
+library(ggplot2)
+library(discrim)
+library(doParallel)
+library(vip)
+library(DALEX)
+library(DALEXtra)
+library(pdp)
+```
+
+
+## Load Data
+```{r}
+# Adjust paths 
+census <- read.csv("census_data.csv")
+nri <- read.csv("nri_county_trimmed.csv")
+
+# 2. Basic Overview 
+
+# Preview first rows
+head(census)
+head(nri)
+
+# Dimensions
+dim(census)
+dim(nri)
+
+# Column names
+names(census)
+names(nri)
+
+# 3. Glimpse to see variable types 
+
+glimpse(census)
+glimpse(nri)
+
+# 4. Summary statistics for numeric variables
+
+summary(census)
+summary(nri)
+
+# 5. Count missing values per column
+
+census %>% summarise(across(everything(), ~ sum(is.na(.))))  
+nri %>% summarise(across(everything(), ~ sum(is.na(.))))  
+
+
+```
+
+
+## Data Cleaning
+
+```{r}
+census_clean <- census %>% janitor::clean_names()
+nri_clean    <- nri %>% janitor::clean_names()
+
+# Inspect new names
+names(census_clean)
+names(nri_clean)
+
+# 2. Verify STCOFIPS matches between datasets
+
+# Check overlap
+length(intersect(census_clean$stcofips, nri_clean$stcofips))
+
+# Check for NRI counties that don't appear in census
+setdiff(nri_clean$stcofips, census_clean$stcofips)[1:20]
+
+# Check for census counties not in NRI
+setdiff(census_clean$stcofips, nri_clean$stcofips)[1:20]
+
+# 3. Check for duplicate FIPS codes
+
+census_clean %>% count(stcofips) %>% filter(n > 1)
+nri_clean %>%   count(stcofips) %>% filter(n > 1)
+
+
+# 4. Fix SOVI categories (convert to ordered factor)
+
+nri_clean <- nri_clean %>%
+  mutate(
+    sovi_ratng = factor(
+      sovi_ratng,
+      levels = c("Relatively Low", 
+                 "Relatively Moderate",
+                 "Relatively High",
+                 "Very High"),
+      ordered = TRUE
+    )
+  )
+
+
+# 5. Drop hazard columns that are *all NA* (There are many hazards with zero coverage)
+
+na_cols <- nri_clean %>% summarise(across(everything(), ~all(is.na(.)))) %>%
+  pivot_longer(everything(), names_to="col", values_to="all_na") %>%
+  filter(all_na) %>% pull(col)
+
+length(na_cols)   
+
+nri_clean <- dplyr::select(nri_clean, -all_of(na_cols))
+
+# 6. Convert obvious logical hazard variables to numeric 0/1
+
+logical_cols <- names(nri_clean)[sapply(nri_clean, is.logical)]
+
+nri_clean <- nri_clean %>%
+  mutate(across(all_of(logical_cols), ~ ifelse(is.na(.), NA, as.numeric(.))))
+
+# 7. Identify columns with extreme missingness (>90%) Some hazard metrics are very sparse
+
+missing_summary <- nri_clean %>%
+  summarise(across(everything(), ~ mean(is.na(.)))) %>%
+  pivot_longer(everything(), names_to="column", values_to="missing_rate") %>%
+  arrange(desc(missing_rate))
+
+missing_summary %>% filter(missing_rate > 0.90) %>% head(20)
+
+# 8. Check: numeric columns for merging later
+
+census_clean %>% summarise(across(where(is.numeric), ~sum(is.na(.))))
+nri_clean %>%    summarise(across(where(is.numeric), ~sum(is.na(.))))
+
+```
+
+## Data Merge/Wrangle
+
+```{r}
+
+# Final merge of Census + NRI
+#   - inner_join to keep only counties found in BOTH datasets
+#   - stcofips must match exactly 
+
+merged_df <- census_clean %>%
+  inner_join(nri_clean, by = "stcofips")
+
+# Inspect result
+dim(merged_df)
+head(merged_df)
+
+# 4. Check that every county has census info
+sum(is.na(merged_df$tot_pop))   # should be 0
+
+# 5. Check final missingness
+merged_df %>% summarise(across(where(is.numeric), ~sum(is.na(.))))
+
+glimpse(merged_df)
+summary(merged_df)
+
+```
+
+## South East
+
+```{r}
+# Creates a Southeast subset of the merged dataset
+se_states <- c("AL", "GA", "FL", "SC")
+
+southeast_df <- merged_df %>%
+  filter(stateabbrv %in% se_states)
+
+
+southeast_clean <- southeast_df %>%
+  dplyr::select(
+    # Identification
+    state, stateabbrv, county, stcofips,
+
+    # Demographics
+    tot_pop, median_age, white_pop, black_pop, hispanic_latino_pop,
+
+    # NRI summaries
+    risk_score, risk_value,
+    sovi_score, sovi_ratng,
+    eal_valt, eal_valb, eal_valp, eal_valpe, eal_vala,
+
+    # hazards
+    starts_with("hrcn_"),   # hurricanes (Gulf/Atlantic tropical cyclone impacts)
+    starts_with("trnd_"),   # tornadoes (tornado frequency, exposure, and losses)
+    starts_with("swnd_"),   # severe winds (strong convective / thunderstorm winds)
+    starts_with("ltng_"),   # lightning (frequency and lightning-related losses)
+    starts_with("rfld_"),   # riverine flooding (inland river flooding exposure)
+    starts_with("cfld_"),   # coastal flooding (storm surge & coastal flood risk)
+    starts_with("hwav_"),   # heat waves (extreme heat hazard indicators)
+    starts_with("wfir_")    # wildfire (wildfire exposure and expected losses)
+  )
+
+summary(southeast_clean)
+
+```
+
+## Mid South
+
+```{r}
+# Define Gulf/South-Central states
+midsouth_states <- c("TX", "LA", "MS", "OK", "AR")
+
+midsouth_df <- merged_df %>%
+  filter(stateabbrv %in% midsouth_states)
+
+
+midsouth_clean <- midsouth_df %>%
+  dplyr::select(
+    state, stateabbrv, county, stcofips,
+    tot_pop, median_age, white_pop, black_pop, hispanic_latino_pop,
+    risk_score, risk_value,
+    sovi_score, sovi_ratng,
+    eal_valt, eal_valb, eal_valp, eal_valpe, eal_vala,
+    starts_with("hrcn_"),   # hurricanes (Gulf/Atlantic hurricane impacts)
+    starts_with("trnd_"),   # tornadoes (high risk in TX/OK/AR/MS/LA)
+    starts_with("swnd_"),   # severe thunderstorm winds (straight-line winds)
+    starts_with("ltng_"),   # lightning (common across the south)
+    starts_with("rfld_"),   # riverine flooding (inland river flooding)
+    starts_with("cfld_"),   # coastal flooding (Louisiana + Gulf Coast regions)
+    starts_with("hwav_"),   # heat waves (extreme heat events)
+    starts_with("wfir_")    # wildfire (regional wildfire risk)
+  )
+
+
+summary(midsouth_clean)
+
+```
+
+
+## Pacific
+
+```{r}
+west_df <- merged_df %>%
+  filter(state %in% c("California", "Arizona", "Nevada", "Oregon", "Washington"))
+
+
+west_clean <- west_df %>%
+  dplyr::select(
+    # Identification
+    state, stateabbrv, county, stcofips,
+
+    # Demographics
+    tot_pop, median_age, white_pop, black_pop, hispanic_latino_pop,
+
+    # NRI summary metrics
+    risk_score, risk_value,
+    sovi_score, sovi_ratng,
+    eal_valt, eal_valb, eal_valp, eal_valpe, eal_vala,
+
+    # Key hazards for this region
+    starts_with("wfir_"),   # wildfire
+    starts_with("drgt_"),   # drought
+    starts_with("erqk_"),   # earthquake
+    starts_with("hwav_"),   # heat waves
+    starts_with("rfld_"),   # riverine flood
+    starts_with("cfld_"),   # coastal flood (CA/OR/WA coastal)
+    starts_with("swnd_"),   # strong winds / storms
+    starts_with("ltng_")    # lightning
+  )
+
+summary(west_clean)
+```
+
